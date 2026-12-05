@@ -74,6 +74,11 @@ const scrollAction = Object.freeze({
 // module "Dash" did not export DASH_ITEM_LABEL_SHOW_TIME, so let's define it.
 const DASH_ITEM_LABEL_SHOW_TIME = Dash.DASH_ITEM_LABEL_SHOW_TIME ?? 150;
 
+// Fraction of the icon size the launch bounce rises, and the time each half
+// (up, then down) takes.
+const LAUNCH_BOUNCE_RISE = 0.5;
+const LAUNCH_BOUNCE_HALF_DURATION = 300;
+
 let recentlyClickedAppLoopId = 0;
 let recentlyClickedApp = null;
 let recentlyClickedAppWindows = null;
@@ -813,6 +818,61 @@ export const DockAbstractAppIcon = GObject.registerClass({
                 this.animateLaunch();
             }
         }
+    }
+
+    // Bounces the icon once away from the screen edge, like the macOS dock,
+    // instead of GNOME's zoom-out pulse. The bounce runs on a clone in
+    // uiGroup because the dash scroll view clips anything that leaves the dock.
+    animateLaunch() {
+        const source = this.icon?._iconBin;
+        if (this._launchBounceClone || !source?.get_stage()) {
+            if (!this._launchBounceClone)
+                super.animateLaunch();
+            return;
+        }
+
+        const [x, y] = source.get_transformed_position();
+        const [width, height] = source.get_transformed_size();
+        const clone = new Clutter.Clone({source, x, y, width, height});
+        Main.uiGroup.add_child(clone);
+        this._launchBounceClone = clone;
+        source.opacity = 0;
+
+        let sourceAlive = true;
+        const finish = () => {
+            if (this._launchBounceClone !== clone)
+                return;
+            this._launchBounceClone = null;
+            if (sourceAlive)
+                source.opacity = 255;
+            clone.destroy();
+        };
+        clone.connectObject('destroy', finish, this);
+        source.connectObject('destroy', () => {
+            sourceAlive = false;
+            clone.destroy();
+        }, clone);
+
+        const rise = Math.round(height * LAUNCH_BOUNCE_RISE);
+        const away = {
+            [St.Side.BOTTOM]: {translation_y: -rise},
+            [St.Side.TOP]: {translation_y: rise},
+            [St.Side.LEFT]: {translation_x: rise},
+            [St.Side.RIGHT]: {translation_x: -rise},
+        }[Utils.getPosition()];
+        const back = Object.fromEntries(Object.keys(away).map(key => [key, 0]));
+
+        clone.ease({
+            ...away,
+            duration: LAUNCH_BOUNCE_HALF_DURATION,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            onComplete: () => clone.ease({
+                ...back,
+                duration: LAUNCH_BOUNCE_HALF_DURATION,
+                mode: Clutter.AnimationMode.EASE_IN_QUAD,
+                onComplete: finish,
+            }),
+        });
     }
 
     _numberOverlay() {
